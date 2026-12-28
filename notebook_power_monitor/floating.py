@@ -7,23 +7,25 @@ import tkinter as tk
 from typing import Any
 
 from .models import Snapshot
+from .placement import fit, work_area
+from .readings import compact_battery, power_title, watts
 from .ui_theme import (
-    AMBER,
     BORDER,
     CARD,
-    CARD_ALT,
-    CARD_HOVER,
+    CPU,
     CYAN,
     DIM,
+    GPU,
     GREEN,
+    INSET,
     MUTED,
-    PURPLE,
     RED,
+    SOFT,
     TEXT,
-    TEXT_SOFT,
+    Action,
     Theme,
 )
-from .util import fmt_power, fmt_short_runtime
+from .util import fmt_pct
 
 GWL_EXSTYLE = -20
 WS_EX_TOOLWINDOW = 0x00000080
@@ -35,8 +37,8 @@ SWP_FRAMECHANGED = 0x0020
 
 
 class FloatingBar:
-    BASE_W = 816
-    BASE_H = 78
+    BASE_W = 596
+    BASE_H = 62
 
     def __init__(self, app: Any, root: tk.Tk, theme: Theme) -> None:
         self.app = app
@@ -44,7 +46,6 @@ class FloatingBar:
         self.theme = theme
         self.visible = False
         self._drag: tuple[int, int] | None = None
-        self._built = False
 
         self.win = tk.Toplevel(root)
         self.win.withdraw()
@@ -68,153 +69,57 @@ class FloatingBar:
             bd=0,
         )
         self.outer.pack(fill="both", expand=True)
-        accent = tk.Frame(self.outer, bg=CYAN, width=theme.s(3))
-        accent.pack(side="left", fill="y")
-
-        brand = tk.Frame(self.outer, bg=CARD, width=theme.s(150))
-        brand.pack(side="left", fill="y", padx=(theme.s(11), 0))
-        brand.pack_propagate(False)
-        title = tk.Label(
-            brand,
-            text="电量哨兵",
+        s = theme.s
+        grip = tk.Label(self.outer, bg=CARD, image=theme.icon("grip", 18, DIM), cursor="fleur")
+        grip.pack(side="left", padx=(s(5), s(9)))
+        buttons = tk.Frame(self.outer, bg=CARD)
+        buttons.pack(side="right", padx=(0, s(6)))
+        self.more = Action(
+            buttons,
+            theme,
+            "",
+            self._popup_menu,
+            icon="more",
+            width=30,
+            height=32,
             bg=CARD,
-            fg=TEXT,
-            font=theme.font(11.2, weight="bold"),
-            anchor="w",
+            quiet=True,
         )
-        title.pack(anchor="w", pady=(theme.s(10), 0))
-        sub = tk.Label(
-            brand,
-            text="TOP MONITOR  ·  置顶",
-            bg=CARD,
-            fg=DIM,
-            font=theme.font(7.0, family=theme.mono_family),
-            anchor="w",
+        self.more.pack(side="left")
+        self.close_button = Action(
+            buttons, theme, "", self.hide, icon="close", width=30, height=32, bg=CARD, quiet=True
         )
-        sub.pack(anchor="w", pady=(0, 0))
-        status = tk.Label(
-            brand,
-            text="● 拖动移动 · 双击主界面",
-            bg=CARD,
-            fg=MUTED,
-            font=theme.font(7.1),
-            anchor="w",
-        )
-        status.pack(anchor="w", pady=(theme.s(3), 0))
-
-        sep1 = tk.Frame(self.outer, bg=BORDER, width=theme.s(1))
-        sep1.pack(side="left", fill="y", pady=theme.s(12), padx=(0, theme.s(4)))
-
+        self.close_button.pack(side="left")
         metrics = tk.Frame(self.outer, bg=CARD)
-        metrics.pack(side="left", fill="both", expand=True, padx=(theme.s(3), 0))
-        for col in range(5):
-            metrics.grid_columnconfigure(col, weight=1, uniform="metric")
+        metrics.pack(side="left", fill="both", expand=True)
+        metrics.grid_rowconfigure(0, weight=1)
         self.metric_labels = []
         for col, (caption, color) in enumerate(
-            (
-                ("整机", CYAN),
-                ("CPU", GREEN),
-                ("GPU", PURPLE),
-                ("电量", GREEN),
-                ("续航", AMBER),
-            )
+            (("功耗", CYAN), ("CPU", CPU), ("GPU", GPU), ("电量", GREEN), ("供电", TEXT))
         ):
-            frame = tk.Frame(metrics, bg=CARD)
-            frame.grid(row=0, column=col, sticky="nsew", pady=theme.s(11))
-            cap = tk.Label(
-                frame,
-                text=caption,
-                bg=CARD,
-                fg=MUTED,
-                font=theme.font(7.8),
-                anchor="w",
-            )
+            metrics.grid_columnconfigure(col, weight=1, uniform="metric")
+            cell = tk.Frame(metrics, bg=CARD)
+            cell.grid(row=0, column=col, sticky="ew")
+            cap = tk.Label(cell, text=caption, bg=CARD, fg=MUTED, font=theme.font(11), bd=0, pady=0)
             cap.pack(anchor="w")
-            value = tk.Label(
-                frame,
-                text="—",
-                bg=CARD,
-                fg=color,
-                font=theme.num(14.5),
-                anchor="w",
-            )
-            value.pack(anchor="w", pady=(theme.s(1), 0))
+            value = tk.Label(cell, text="—", bg=CARD, fg=color, font=theme.num(17), bd=0, pady=0)
+            value.pack(anchor="w")
             self.metric_labels.append((cap, value, color))
 
-        controls = tk.Frame(self.outer, bg=CARD, width=theme.s(54))
-        controls.pack(side="right", fill="y")
-        controls.pack_propagate(False)
-        close = tk.Button(
-            controls,
-            text="×",
-            command=self.hide,
-            bg=CARD,
-            fg=MUTED,
-            activebackground=RED,
-            activeforeground=TEXT,
-            relief="flat",
-            bd=0,
-            highlightthickness=0,
-            font=theme.font(13, weight="normal"),
-            cursor="hand2",
-            padx=theme.s(6),
-            pady=0,
-            takefocus=False,
-        )
-        close.place(x=theme.s(26), y=theme.s(5), width=theme.s(22), height=theme.s(22))
-        more = tk.Button(
-            controls,
-            text="⋯",
-            command=self._popup_menu,
-            bg=CARD,
-            fg=MUTED,
-            activebackground=CARD_ALT,
-            activeforeground=TEXT,
-            relief="flat",
-            bd=0,
-            highlightthickness=0,
-            font=theme.font(10, weight="bold"),
-            cursor="hand2",
-            padx=0,
-            pady=0,
-            takefocus=False,
-        )
-        more.place(x=theme.s(26), y=theme.s(31), width=theme.s(22), height=theme.s(22))
-        self._controls = (close, more)
-
-        self.menu = tk.Menu(
-            self.win,
-            tearoff=0,
-            bg=CARD_ALT,
-            fg=TEXT_SOFT,
-            activebackground=CARD_HOVER,
-            activeforeground=TEXT,
-            bd=0,
-            font=theme.font(9),
-        )
+        self.menu = tk.Menu(self.win, tearoff=0, bg=INSET, fg=SOFT, font=theme.font(12))
         self.menu.add_command(label="显示主窗口", command=self.app.show_main)
         self.menu.add_command(label="数据源与诊断", command=self.app.show_sources)
         self.menu.add_separator()
+        self.menu.add_command(label="悬浮条置于顶部中央", command=self.reset_position)
         self.menu.add_command(label="隐藏悬浮条", command=self.hide)
         self.menu.add_command(label="退出电量哨兵", command=self.app.quit_app)
-
+        self.win.bind("<Escape>", lambda _: self.hide())
         self._bind_drag(self.outer)
-        for child in self._walk(self.outer):
-            if isinstance(child, tk.Button):
-                continue
-            child.bind("<Button-3>", self._popup_menu, add="+")
-
-        self.win.update_idletasks()
-        self._apply_native_style()
-
-    def _walk(self, widget):
-        for child in widget.winfo_children():
-            yield child
-            yield from self._walk(child)
 
     def _apply_native_style(self) -> None:
         try:
             hwnd = int(self.win.winfo_id())
+            ctypes.windll.user32.GetParent.restype = ctypes.c_void_p
             parent = ctypes.windll.user32.GetParent(hwnd)
             target = parent or hwnd
             user32 = ctypes.windll.user32
@@ -239,14 +144,18 @@ class FloatingBar:
             w = self.win.winfo_width()
             h = self.win.winfo_height()
             radius = self.theme.s(15)
+            ctypes.windll.gdi32.CreateRoundRectRgn.restype = ctypes.c_void_p
             region = ctypes.windll.gdi32.CreateRoundRectRgn(0, 0, w + 1, h + 1, radius, radius)
             if region:
-                ctypes.windll.user32.SetWindowRgn(target, region, True)
+                ctypes.windll.user32.SetWindowRgn(
+                    ctypes.c_void_p(target), ctypes.c_void_p(region), True
+                )
         except Exception:
             pass
 
     def _bind_drag(self, widget: tk.Widget) -> None:
-        if not isinstance(widget, tk.Button):
+        if not isinstance(widget, Action):
+            widget.bind("<Button-3>", self._popup_menu, add="+")
             widget.bind("<ButtonPress-1>", self._start_drag, add="+")
             widget.bind("<B1-Motion>", self._drag_move, add="+")
             widget.bind("<ButtonRelease-1>", self._end_drag, add="+")
@@ -271,6 +180,9 @@ class FloatingBar:
         if not self._drag:
             return
         self._drag = None
+        x, y = self._clamp_position(self.win.winfo_x(), self.win.winfo_y())
+        self.win.geometry(f"+{x}+{y}")
+        self.win.update_idletasks()
         self._save_position()
 
     def _save_position(self) -> None:
@@ -283,20 +195,19 @@ class FloatingBar:
             pass
 
     def _default_position(self) -> tuple[int, int]:
-        sw = self.win.winfo_screenwidth()
-        w = self.theme.s(self.BASE_W)
-        x = max(0, (sw - w) // 2)
-        y = self.theme.s(18)
-        return x, y
+        left, top, right, _ = work_area()
+        return (left + right - self.theme.s(self.BASE_W)) // 2, top + self.theme.s(18)
+
+    def reset_position(self) -> None:
+        x, y = self._default_position()
+        self.win.geometry(f"+{x}+{y}")
+        self.win.update_idletasks()
+        self._save_position()
 
     def _clamp_position(self, x: int, y: int) -> tuple[int, int]:
-        sw = self.win.winfo_screenwidth()
-        sh = self.win.winfo_screenheight()
-        w = self.theme.s(self.BASE_W)
-        h = self.theme.s(self.BASE_H)
-        x = max(0, min(x, sw - w))
-        y = max(0, min(y, sh - h - self.theme.s(40)))
-        return x, y
+        w, h = self.theme.s(self.BASE_W), self.theme.s(self.BASE_H)
+        area = work_area((x, y, x + w, y + h))
+        return fit(area, (w, h), (x, y))
 
     def _popup_menu(self, event=None) -> None:
         if event is not None:
@@ -306,7 +217,7 @@ class FloatingBar:
                 self.menu.grab_release()
         else:
             try:
-                x = self.win.winfo_x() + self.win.winfo_width() // 2
+                x = self.more.winfo_rootx()
                 y = self.win.winfo_y() + self.win.winfo_height()
                 self.menu.tk_popup(x, y)
             finally:
@@ -330,6 +241,7 @@ class FloatingBar:
         self.app.config.set("floating_visible", True)
         self.app.config.save()
         self.app.on_floating_visibility(True)
+        self.win.update_idletasks()
         self._apply_native_style()
 
     def hide(self) -> None:
@@ -352,79 +264,26 @@ class FloatingBar:
             pass
 
     def update(self, snap: Snapshot, stale: bool = False) -> None:
-        labels = self.metric_labels
-        if stale:
-            for index, (cap, value, _color) in enumerate(labels):
-                cap.configure(
-                    text=("总功耗", "CPU", "GPU", "电量", "续航")[index] + " · 中断", fg=RED
-                )
-                value.configure(text="—", fg=DIM)
-            return
-        total_caption = "双烤" if snap.total_kind == "computed" else "整机"
-        total_text = "—" if snap.total_w is None else f"{fmt_power(snap.total_w, 1)} W"
-        labels[0][0].configure(
-            text=total_caption + ("" if snap.total_w is not None else " · 不可用"),
-            fg=MUTED if snap.total_w is not None else AMBER,
-        )
-        labels[0][1].configure(text=total_text, fg=CYAN if snap.total_w is not None else DIM)
-
-        cpu_text = "—" if snap.cpu.power_w is None else f"{fmt_power(snap.cpu.power_w, 1)} W"
-        labels[1][0].configure(
-            text="CPU" + ("" if snap.cpu.power_w is not None else " · 不可用"),
-            fg=MUTED if snap.cpu.power_w is not None else AMBER,
-        )
-        labels[1][1].configure(text=cpu_text, fg=GREEN if snap.cpu.power_w is not None else DIM)
-
-        gpu_available = snap.gpu.power_w is not None
-        if gpu_available:
-            gpu_caption = "GPU"
-            gpu_text = f"{fmt_power(snap.gpu.power_w, 1)} W"
-        else:
-            reason = snap.gpu.reason or ""
-            if "休眠" in reason or "断电" in reason:
-                gpu_caption = "GPU · 休眠"
-            else:
-                gpu_caption = "GPU · 不可用"
-            gpu_text = "—"
-        labels[2][0].configure(text=gpu_caption, fg=MUTED if gpu_available else AMBER)
-        labels[2][1].configure(text=gpu_text, fg=PURPLE if gpu_available else DIM)
-
         bat = snap.battery
-        if bat.percent is not None:
-            bat_caption = "电量 · " + (
-                "充电中" if bat.charging else ("放电" if bat.discharging else "接通")
+        title = "采样中断" if stale else ("演示" if snap.demo else power_title(snap, True))
+        state, detail = compact_battery(bat) if snap.seq else ("供电", "—")
+        gpu = "GPU 休眠" if "休眠" in snap.gpu.reason else "GPU"
+        rows = (
+            (title, watts(snap.total_w)),
+            ("CPU", watts(snap.cpu.power_w)),
+            (gpu, watts(snap.gpu.power_w)),
+            ("电量", fmt_pct(bat.percent, 0)),
+            (state, detail),
+        )
+        for i, ((cap, value, color), (label, text)) in enumerate(
+            zip(self.metric_labels, rows, strict=True)
+        ):
+            if i == 3 and bat.percent is not None and bat.percent <= 15 and not bat.ac_online:
+                color = RED
+            cap.configure(text=label, fg=RED if i == 0 and stale else MUTED)
+            font = (
+                self.theme.font(14, "bold")
+                if i == 4 and state in ("状态", "供电")
+                else self.theme.num(17)
             )
-            bat_text = f"{bat.percent:.0f}%"
-            bat_color = GREEN if bat.percent > 50 else (AMBER if bat.percent > 20 else RED)
-        else:
-            bat_caption = "电量 · 不可用"
-            bat_text = "—"
-            bat_color = DIM
-        labels[3][0].configure(text=bat_caption, fg=MUTED if bat.percent is not None else AMBER)
-        labels[3][1].configure(text=bat_text, fg=bat_color)
-
-        if bat.direction == "discharging" and bat.runtime_seconds is not None:
-            runtime_caption = "续航"
-            runtime_text = fmt_short_runtime(bat.runtime_seconds)
-            runtime_color = TEXT
-        elif bat.direction == "charging" and bat.time_to_full_seconds is not None:
-            runtime_caption = "充满"
-            runtime_text = fmt_short_runtime(bat.time_to_full_seconds)
-            runtime_color = CYAN
-        elif bat.ac_online:
-            runtime_caption = "接通电源"
-            runtime_text = "AC"
-            runtime_color = GREEN
-        else:
-            runtime_caption = "续航"
-            runtime_text = "—"
-            runtime_color = DIM
-        labels[4][0].configure(text=runtime_caption, fg=MUTED)
-        labels[4][1].configure(text=runtime_text, fg=runtime_color)
-
-        if snap.demo:
-            labels[0][0].configure(text="整机 · 演示", fg=AMBER)
-        try:
-            self.win.attributes("-topmost", True)
-        except tk.TclError:
-            pass
+            value.configure(text=text, fg=DIM if text == "—" else color, font=font)

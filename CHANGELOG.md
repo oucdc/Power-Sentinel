@@ -7,6 +7,27 @@ and this project follows [Semantic Versioning](https://semver.org/).
 
 ## [Unreleased]
 
+## [1.2.0] - 2026-12-28
+
+### Added
+
+- A separate discharge forecast for one-off launches, recurring bursts and sustained load changes.
+- A visible reference wattage and initial estimate when running on battery.
+- Time-based 30-second, 90-second and five-minute charts with sample inspection, averages and peaks.
+- A tray preference for closing the window and a command to reposition the floating bar.
+
+### Changed
+
+- Consolidated CPU and GPU readings with the live power chart. Added PIDs to background activity.
+- Simplified the floating bar and source diagnostics. Copied reports omit foreground application names and log paths.
+- Query WMI through pywin32 and release native resources on their worker threads.
+
+### Fixed
+
+- Restore saved windows inside the active monitor work area, including left-hand displays.
+- Clear expired readings in every view and separate power sources in chart statistics.
+- Suspend runtime estimates when discharge power is missing.
+
 ## [1.1.0] - 2026-10-26
 
 ### Added

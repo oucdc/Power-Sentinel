@@ -250,7 +250,7 @@ class ProcessSampler:
             for pid, pct in current_pct.items():
                 if pid == fg_pid:
                     continue
-                if pct < 0.03:
+                if pct < 0.05:
                     continue
                 raw = names.get(pid, str(pid))
                 if raw.lower() == "system idle process":
@@ -259,10 +259,10 @@ class ProcessSampler:
             top.sort(key=lambda item: item.cpu_pct, reverse=True)
             top = top[:5]
 
-        note = f"已排除 System Idle Process 与前台应用；按 {self._cpu_count} 个逻辑线程归一化"
+        note = f"{self._cpu_count} 个逻辑线程"
         if first:
-            note = "正在采样进程占用（约 1 秒）"
-        if active is None:
+            note = "正在采样进程占用"
+        elif active is None:
             note = "CPU 利用率暂不可用"
 
         return BackgroundInfo(
@@ -270,7 +270,7 @@ class ProcessSampler:
             background_pct=round(background, 2) if background is not None else None,
             share_of_active_pct=round(share, 2) if share is not None else None,
             foreground_name=fg_name,
-            foreground_excluded=bool(fg_pid),
+            foreground_excluded=fg_pid in current_pct,
             top=top,
             note=note,
             foreground_pid=fg_pid,

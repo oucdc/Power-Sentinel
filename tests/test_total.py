@@ -27,9 +27,9 @@ class TotalSelectionTests(unittest.TestCase):
         total, source, label, reason, kind = MonitoringEngine._select_total(raw, 60.0, 40.0, 0.0)
         self.assertAlmostEqual(total, 100.0)  # type: ignore[arg-type]
         self.assertEqual(source, "CPU+GPU 合计")
-        self.assertEqual(label, "CPU+GPU 双烤合计")
+        self.assertEqual(label, "CPU + GPU 合计")
         self.assertEqual(kind, "computed")
-        self.assertIn("不是墙插", reason)
+        self.assertEqual(reason, "CPU 封装功耗与独显功耗之和")
 
     def test_ac_falls_back_to_power_meter_when_gpu_is_unavailable(self) -> None:
         raw = BatteryRaw(present=True, ac_online=True, charging=True)
@@ -44,7 +44,7 @@ class TotalSelectionTests(unittest.TestCase):
         self.assertIsNone(total)
         self.assertEqual(source, "")
         self.assertEqual(kind, "")
-        self.assertIn("无法计算双烤合计", reason)
+        self.assertIn("等待 GPU 功耗读数", reason)
 
     def test_dc_does_not_fall_back_to_cpu_plus_gpu(self) -> None:
         raw = BatteryRaw(

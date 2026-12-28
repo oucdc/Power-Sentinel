@@ -1,10 +1,4 @@
-"""Collector that merges the native Windows sources into immutable snapshots.
-
-CPU power comes from Windows RAPL, GPU power from NVIDIA NVML, battery data from
-WMI/ACPI, and total power from measured battery discharge on DC or the explicit
-CPU+GPU dual-load sum on AC.  The AC sum is labelled as calculated and is never
-presented as wall input power.
-"""
+"""Collect CPU, GPU, battery and process readings once per interval."""
 
 from __future__ import annotations
 
@@ -13,7 +7,6 @@ import platform
 import statistics
 import threading
 import time
-from dataclasses import replace
 
 from .battery import BatteryRaw, BatteryReader, make_battery_info
 from .gpu import GpuSampler
@@ -26,6 +19,7 @@ from .models import (
 )
 from .processes import ProcessSampler
 from .rapl import PowerMeterReader, RaplReader
+from .runtime import DischargeForecast
 from .util import LOG
 
 
@@ -65,7 +59,8 @@ class MonitoringEngine:
         self._seq = 0
         self._latest = Snapshot(timestamp=time.time())
         self._battery_raw: BatteryRaw | None = None
-        self._discharge_history: collections.deque[tuple[float, float]] = collections.deque()
+        self._discharge = DischargeForecast()
+        self._runtime_power_w: float | None = None
         self._charge_history: collections.deque[tuple[float, float]] = collections.deque()
         self._last_direction = ""
         self._last_logged_sources = ""
@@ -81,47 +76,22 @@ class MonitoringEngine:
         self._thread.start()
 
     def _run(self) -> None:
+        try:
+            self._collect()
+        finally:
+            # WMI objects must be released on the COM apartment that opened them.
+            self.battery.close()
+            self.rapl.close()
+            self.power_meter.close()
+
+    def _collect(self) -> None:
         while not self._stop.is_set():
             started = time.monotonic()
             try:
                 snap = self._build_snapshot()
             except Exception as exc:
                 LOG.exception("Collector iteration failed")
-                self._seq += 1
-                now = time.time()
-                error_status = SourceStatus(
-                    "collector",
-                    "采集器",
-                    "error",
-                    "采集异常",
-                    f"{type(exc).__name__}: {exc}",
-                    now,
-                )
-                snap = replace(
-                    self._latest,
-                    seq=self._seq,
-                    timestamp=now,
-                    total_w=None,
-                    total_source="",
-                    total_reason=f"采集异常：{type(exc).__name__}: {exc}",
-                    total_kind="",
-                    cpu=replace(
-                        self._latest.cpu,
-                        power_w=None,
-                        util_pct=None,
-                        power_reason=f"采集异常：{exc}",
-                    ),
-                    gpu=replace(
-                        self._latest.gpu,
-                        power_w=None,
-                        temp_c=None,
-                        util_pct=None,
-                        reason=f"采集异常：{exc}",
-                    ),
-                    battery_source=error_status,
-                    background_source=error_status,
-                    rapl=error_status,
-                )
+                snap = self._failed_snapshot(exc)
             with self._lock:
                 self._latest = snap
             elapsed = time.monotonic() - started
@@ -132,56 +102,58 @@ class MonitoringEngine:
         if self._thread and self._thread.is_alive():
             self._thread.join(timeout=3.0)
         self.gpu.stop()
-        self.battery.close()
-        self.rapl.close()
-        self.power_meter.close()
+
+    def _failed_snapshot(self, exc: Exception) -> Snapshot:
+        self._seq = self._latest.seq + 1
+        self._discharge.update(time.monotonic(), None)
+        now = time.time()
+        detail = f"{type(exc).__name__}: {exc}"
+        status = SourceStatus("collector", "采集器", "error", "采集异常", detail, now)
+        return Snapshot(
+            seq=self._seq,
+            timestamp=now,
+            refresh_s=self.interval,
+            total_reason="采集异常，正在重试",
+            cpu=CpuInfo(name=self.cpu_name),
+            rapl=status,
+            power_meter=status,
+            battery_source=status,
+            nvml=status,
+            background_source=status,
+        )
 
     def latest(self) -> Snapshot:
         with self._lock:
             return self._latest
 
     # -- helpers -------------------------------------------------------
-    def _runtime_estimate(self, raw: BatteryRaw) -> tuple[float | None, float | None]:
-        now = time.time()
-        if raw.power_w is not None and raw.direction in ("discharging", "charging"):
-            if raw.direction != self._last_direction:
-                self._discharge_history.clear()
-                self._charge_history.clear()
-                self._last_direction = raw.direction
-            target = (
-                self._discharge_history if raw.direction == "discharging" else self._charge_history
-            )
-            if not target or now - target[-1][0] >= 0.45 or abs(target[-1][1] - raw.power_w) > 0.01:
-                target.append((now, raw.power_w))
-            while target and now - target[0][0] > 20.0:
-                target.popleft()
-        else:
-            if raw.direction != self._last_direction:
-                self._discharge_history.clear()
-                self._charge_history.clear()
-                self._last_direction = raw.direction
-
-        runtime: float | None = None
-        to_full: float | None = None
-        if raw.direction == "discharging" and raw.remaining_wh and self._discharge_history:
-            rates = [w for _, w in self._discharge_history if w > 0.05]
-            if rates:
-                effective = statistics.median(rates)
-                if effective > 0.05:
-                    runtime = raw.remaining_wh / effective * 3600.0
-        if (
-            raw.direction == "charging"
-            and raw.remaining_wh is not None
-            and raw.full_wh
-            and self._charge_history
-        ):
-            rates = [w for _, w in self._charge_history if w > 0.05]
-            if rates:
-                effective = statistics.median(rates)
-                missing = max(0.0, raw.full_wh - raw.remaining_wh)
-                if effective > 0.05 and missing > 0.05:
-                    to_full = missing / effective * 3600.0
-        return runtime, to_full
+    def _runtime_estimate(
+        self, raw: BatteryRaw, now: float | None = None
+    ) -> tuple[float | None, float | None]:
+        now = time.monotonic() if now is None else now
+        direction = raw.direction
+        if raw.ac_online and direction == "discharging":
+            direction = "idle"
+        if direction != self._last_direction:
+            self._discharge.reset()
+            self._charge_history.clear()
+            self._last_direction = direction
+        self._runtime_power_w = None
+        if direction == "discharging":
+            rate = self._discharge.update(now, raw.power_w)
+            if rate is not None and raw.remaining_wh is not None:
+                self._runtime_power_w = rate
+                return raw.remaining_wh / rate * 3600, None
+            return None, None
+        if direction != "charging" or raw.power_w is None or raw.power_w <= 0.05:
+            return None, None
+        while self._charge_history and now - self._charge_history[0][0] > 20:
+            self._charge_history.popleft()
+        self._charge_history.append((now, raw.power_w))
+        if raw.full_wh and raw.remaining_wh is not None and raw.full_wh - raw.remaining_wh > 0.05:
+            rate = statistics.median(w for _, w in self._charge_history)
+            return None, (raw.full_wh - raw.remaining_wh) / rate * 3600
+        return None, None
 
     def _cpu_from_rapl(
         self, rapl_w: float | None, rapl_status: SourceStatus, active_pct: float | None
@@ -217,19 +189,19 @@ class MonitoringEngine:
         nvml_status: SourceStatus,
     ) -> GpuInfo:
         name = nvml_state.name or "NVIDIA GPU"
-        if nvml_age > 3.5:
+        if nvml_age > 3.5 and nvml_state.timestamp:
             return GpuInfo(
                 name=name,
                 power_w=None,
                 source="NVIDIA NVML",
-                reason="NVML 超过 3.5 秒无响应，GPU 数据已失效",
+                reason="NVML 超过 3.5 秒无响应",
                 nvml_ok=False,
             )
-        if not nvml_state.available or nvml_state.power_w is None:
+        if not nvml_state.available or nvml_state.power_w is None or nvml_state.power_w <= 0.05:
             reason = nvml_state.error or nvml_status.detail or "NVIDIA GPU 不可用"
             lower = reason.lower()
             if "0（" in reason or "休眠" in reason or "lost" in lower or "丢失" in reason:
-                reason = "独显已休眠 / 已断电，GPU 数据不可用"
+                reason = "独显休眠或已断电"
             return GpuInfo(
                 name=name,
                 power_w=None,
@@ -259,78 +231,34 @@ class MonitoringEngine:
         gpu_w: float | None,
         meter_w: float | None,
     ) -> tuple[float | None, str, str, str, str]:
-        """Pick a total-power reading and label its provenance.
-
-        On battery, the measured discharge power remains authoritative.  On AC,
-        the requested dual-load total is CPU + GPU; it is explicitly marked as a
-        computed value and not as wall input power.  A real Windows Power Meter
-        reading is used if one of the component powers is unavailable.
-        """
-        if raw.discharging and raw.power_w is not None and raw.power_w > 0.05:
-            return (
-                raw.power_w,
-                "电池放电实测",
-                "电池端直流",
-                "电池放电功率实测，属于系统直流侧读数。",
-                "battery",
-            )
-
+        """Return watts, source, title, detail and a machine-readable source key."""
         if (
-            raw.ac_online
-            and cpu_w is not None
-            and gpu_w is not None
-            and cpu_w > 0.05
-            and gpu_w > 0.05
+            raw.ac_online is not True
+            and raw.discharging
+            and raw.power_w is not None
+            and raw.power_w > 0.05
         ):
-            total = cpu_w + gpu_w
+            return raw.power_w, "电池放电实测", "电池放电功率", "电池端直流功率", "battery"
+        cpu_ok = cpu_w is not None and cpu_w > 0.05
+        gpu_ok = gpu_w is not None and gpu_w > 0.05
+        if raw.ac_online and cpu_ok and gpu_ok:
             return (
-                total,
+                cpu_w + gpu_w,
                 "CPU+GPU 合计",
-                "CPU+GPU 双烤合计",
-                "插电双烤合计：CPU + GPU，不含屏幕、内存、硬盘、风扇和供电损耗，不是墙插整机输入功率。",
+                "CPU + GPU 合计",
+                "CPU 封装功耗与独显功耗之和",
                 "computed",
             )
-
         if meter_w is not None and meter_w > 0.05:
-            return (
-                meter_w,
-                "Windows Power Meter",
-                "EMI 整机功率",
-                "Windows Power Meter 硬件计数器，不是 CPU+GPU 求和。",
-                "meter",
-            )
-
+            return meter_w, "Windows Power Meter", "整机功耗", "Windows Power Meter", "meter"
         if raw.ac_online:
-            return (
-                None,
-                "",
-                "",
-                "插电时 CPU 或 GPU 功耗不可用，无法计算双烤合计；Windows Power Meter 也没有读数。",
-                "",
-            )
-        if raw.discharging:
-            return (
-                None,
-                "",
-                "",
-                "电池正在放电，但驱动未报告可用的放电功率。",
-                "",
-            )
-        if not raw.ac_online and not raw.present:
-            return (
-                None,
-                "",
-                "",
-                "未检测到电池，且没有整机功耗传感器。",
-                "",
-            )
-        return (
-            None,
-            "",
-            "",
-            "没有可用的整机功耗传感器。",
-            "",
-        )
+            missing = "CPU 和 GPU" if not (cpu_ok or gpu_ok) else ("GPU" if cpu_ok else "CPU")
+            reason = f"等待 {missing} 功耗读数"
+        elif raw.discharging or (raw.present and raw.ac_online is False):
+            reason = "电池未报告放电功率"
+        else:
+            reason = "暂无功耗读数"
+        return None, "", "", reason, ""
 
     def _build_snapshot(self) -> Snapshot:
         self._seq += 1
@@ -340,6 +268,8 @@ class MonitoringEngine:
         raw = self._battery_raw
         runtime, to_full = self._runtime_estimate(raw)
         battery = make_battery_info(raw, runtime, to_full)
+        battery.runtime_power_w = self._runtime_power_w
+        battery.runtime_sample_s = self._discharge.duration
         battery_status = self.battery.status(raw)
 
         rapl_w = self.rapl.read()
@@ -350,8 +280,7 @@ class MonitoringEngine:
             meter_status.state = "off"
             meter_status.summary = "无有效数据"
 
-        nvml_state, nvml_age = self.gpu.latest()
-        nvml_status = self.gpu.status()
+        nvml_state, nvml_age, nvml_status = self.gpu.sample()
 
         bg = self.processes.sample()
         cpu = self._cpu_from_rapl(rapl_w, rapl_status, bg.active_pct)
@@ -387,7 +316,7 @@ class MonitoringEngine:
             self._last_logged_sources = source_sig
 
         nvml_status.extra["age"] = nvml_age
-        nvml_status.extra["power_w"] = nvml_state.power_w
+        nvml_status.extra["power_w"] = gpu.power_w
         nvml_status.extra["name"] = nvml_state.name
         battery_status.extra["health_pct"] = raw.health_pct
         battery_status.extra["cycles"] = raw.cycle_count
@@ -445,6 +374,7 @@ class DemoEngine:
 
     def _run(self) -> None:
         processes = ProcessSampler()
+        forecast = DischargeForecast()
         while not self._stop.is_set():
             self._seq += 1
             now = time.time()
@@ -453,18 +383,21 @@ class DemoEngine:
             cpu_w = 19.0 + 4.0 * self._math.sin(t / 3.3) + 1.4 * self._math.sin(t)
             bg = processes.sample()
             gpu_w = max(4.0, total - cpu_w - 8.0 - 1.5 * self._math.sin(t / 2.0))
+            reference = forecast.update(time.monotonic(), total)
             battery = BatteryInfo(
                 present=True,
                 ac_online=False,
                 discharging=True,
                 percent=max(5.0, 83.0 - (t / 1800.0) * 10),
-                remaining_wh=max(5.0, 68.0 - (t / 1800.0) * 8),
+                remaining_wh=max(4.0, 66.4 - (t / 1800.0) * 8),
                 full_wh=80.0,
                 design_wh=82.0,
                 voltage_v=15.9,
                 power_w=total,
                 direction="discharging",
-                runtime_seconds=68.0 / total * 3600.0,
+                runtime_seconds=max(4.0, 66.4 - (t / 1800.0) * 8) / reference * 3600.0,
+                runtime_power_w=reference,
+                runtime_sample_s=forecast.duration,
                 source="演示数据",
                 health_pct=97.6,
                 cycle_count=42,
@@ -503,7 +436,7 @@ class DemoEngine:
                 power_meter=SourceStatus(
                     "power_meter", "Windows Power Meter", "off", "演示模式", "演示数据", now
                 ),
-                refresh_s=1.0,
+                refresh_s=self.interval,
                 demo=True,
             )
             with self._lock:

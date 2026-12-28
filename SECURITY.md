@@ -2,7 +2,7 @@
 
 ## Supported versions
 
-Security fixes are provided for the latest 1.1.x release. Older releases may not receive updates.
+Security fixes target the latest release.
 
 ## Reporting a vulnerability
 

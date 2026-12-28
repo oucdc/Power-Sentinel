@@ -26,10 +26,6 @@ Write-Host "[3/4] Icon"
 & $Python scripts\generate_icon.py
 if ($LASTEXITCODE -ne 0) { throw "icon generation failed" }
 
-if (Test-Path (Join-Path $Root "dist")) {
-    Remove-Item (Join-Path $Root "dist") -Recurse -Force
-}
-
 Write-Host "[4/4] PyInstaller"
 $Args = @(
     "-m", "PyInstaller",
@@ -39,7 +35,6 @@ $Args = @(
     "--manifest", (Join-Path $Root "packaging\windows\app.manifest"),
     "--version-file", (Join-Path $Root "packaging\windows\version_info.txt"),
     "--add-data", ((Join-Path $Root "notebook_power_monitor\assets") + ";assets"),
-    "--hidden-import", "wmi",
     "--hidden-import", "pythoncom",
     "--hidden-import", "pywintypes",
     "--hidden-import", "win32com",

@@ -70,6 +70,8 @@ class BatteryInfo:
     reason: str = ""
     health_pct: float | None = None
     cycle_count: int | None = None
+    runtime_power_w: float | None = None
+    runtime_sample_s: float = 0
 
 
 @dataclass

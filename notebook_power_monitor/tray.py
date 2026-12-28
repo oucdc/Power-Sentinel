@@ -12,7 +12,8 @@ from pathlib import Path
 from typing import Any
 
 from .models import Snapshot
-from .util import LOG, fmt_power, fmt_short_runtime
+from .readings import compact_battery, power_title, watts
+from .util import LOG, fmt_pct
 
 try:  # optional dependency, bundled in the frozen build
     import pystray
@@ -88,11 +89,16 @@ class TrayController:
             menu = pystray.Menu(
                 pystray.MenuItem("显示主窗口", self._show_main, default=True),
                 pystray.MenuItem(
-                    "顶部悬浮条",
+                    "悬浮条",
                     self._toggle_floating,
                     checked=lambda _item: bool(self.app.floating_visible),
                 ),
                 pystray.MenuItem("数据源与诊断", self._sources),
+                pystray.MenuItem(
+                    "关闭窗口时收至托盘",
+                    lambda: self.app.post(self.app.toggle_close_to_tray),
+                    checked=lambda _item: bool(self.app.config.get("close_to_tray")),
+                ),
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem("退出电量哨兵", self._quit),
             )
@@ -153,21 +159,14 @@ class TrayController:
             title = "电量哨兵 · 采集中断"
         elif snap.demo:
             title = "电量哨兵 · 演示模式"
+        elif not snap.seq:
+            title = "电量哨兵 · 连接中"
         else:
-            total = f"{fmt_power(snap.total_w, 1)} W" if snap.total_w is not None else "—"
-            total_caption = "双烤" if snap.total_kind == "computed" else "整机"
-            cpu = f"{fmt_power(snap.cpu.power_w, 1)} W" if snap.cpu.power_w is not None else "—"
-            gpu = f"{fmt_power(snap.gpu.power_w, 1)} W" if snap.gpu.power_w is not None else "—"
-            percent = f"{snap.battery.percent:.0f}%" if snap.battery.percent is not None else "—"
-            runtime = "—"
-            if snap.battery.direction == "discharging":
-                runtime = fmt_short_runtime(snap.battery.runtime_seconds)
-            elif snap.battery.charging:
-                runtime = "充电"
-            elif snap.battery.ac_online:
-                runtime = "AC"
+            label, detail = compact_battery(snap.battery)
             title = (
-                f"{total_caption} {total} | CPU {cpu} | GPU {gpu}\n电量 {percent} | 续航 {runtime}"
+                f"{power_title(snap)} {watts(snap.total_w)} | CPU {watts(snap.cpu.power_w)}"
+                f" | GPU {watts(snap.gpu.power_w)}\n电量 {fmt_pct(snap.battery.percent, 0)}"
+                f" | {label} {detail}"
             )
         try:
             self.icon.title = title[:127]

@@ -1,75 +1,51 @@
 # Architecture
 
-Notebook Power Monitor is a small, sensor-driven Tk application. It deliberately has no network
-layer, database or background service.
-
-## Data flow
+The application samples a Windows laptop once a second. Each collection cycle produces a `Snapshot` for the dashboard, diagnostics, floating bar and tray.
 
 ```text
-Windows RAPL (PDH) ─┐
-NVIDIA NVML ────────┼─► MonitoringEngine ─► Snapshot ─► Tk UI / tray / floating bar
-WMI + ACPI battery ─┤        (1 Hz)
-Win32 process times ┘
+Windows RAPL and Power Meter ─┐
+NVIDIA NVML ──────────────────┤
+WMI and ACPI battery ─────────┼─► MonitoringEngine ─► Snapshot ─► Tk and tray
+Win32 system and CPU times ───┘         │
+                                        └─ DischargeForecast
 ```
 
-- `MonitoringEngine` runs on one collector thread and builds an immutable `Snapshot` once per second.
-- `GpuSampler` owns NVML on a separate thread because some driver calls can block while the dGPU
-  sleeps. The collector reads only its latest sample and its age.
-- The UI renders snapshots on the Tk main thread. Tray callbacks are marshalled through a
-  `queue.SimpleQueue`; Tk is never called from a worker thread.
+## Readings
 
-## Source modules
+- `rapl.py` reads the CPU package energy counter and Windows Power Meter with PDH.
+- `gpu.py` polls NVML on a dedicated thread. An error, a zero power reading or a sample older than 3.5 seconds clears the GPU metrics.
+- `battery.py` uses the ACPI interface for battery capacity and queries `root\wmi` through pywin32 for live charge, voltage and power. It falls back to the device status and Windows power status.
+- `processes.py` normalises process times by logical CPU count. It excludes idle and the foreground PID from the ranking. The aggregate uses system activity minus measured foreground CPU.
+- `collector.py` chooses battery discharge on DC and the CPU package plus discrete GPU sum on AC. Windows Power Meter supplies the fallback. Missing readings use `None`.
 
-| Module | Responsibility |
-|---|---|
-| `rapl.py` | PDH counters for `Energy Meter(RAPL_Package0_PKG)` and Windows Power Meter |
-| `gpu.py` | NVML init, polling, freshness, sleep/error handling |
-| `battery.py` | ACPI static battery information + WMI dynamic status |
-| `processes.py` | Toolhelp32 process enumeration and CPU-time deltas |
-| `collector.py` | Source merging, total-power selection, runtime estimates, snapshots |
-| `models.py` | Dataclasses shared by the collector and UI |
-| `dialogs.py` | Data-source health and copyable diagnostics |
-| `ui_cards.py`, `floating.py`, `tray.py` | Presentation |
-| `main.py` | DPI awareness, single instance, windows, shutdown |
-| `util.py` | Logging, data-directory fallback, formatting, asset lookup |
+## Predicting battery life
 
-## Invariants
+`runtime.py` keeps up to five minutes of discharge intervals in memory. Each interval is weighted by its duration. The instantaneous battery reading drives the live chart. A separate reference rate drives the estimated runtime.
 
-1. **No unexplained power numbers.** On DC, total power is measured battery discharge. On AC, the
-   total is the CPU+GPU dual-load sum, explicitly tagged as a calculated value and not as wall input
-   power. If either component is missing, fall back to Windows Power Meter or show unavailable.
-2. **No stale GPU data.** A GPU sample older than 3.5 seconds, an NVML error, or a zero power reading
-   makes the GPU card unavailable.
-3. **Background CPU is bounded.** PID 0 / `System Idle Process` and the foreground process are
-   excluded; process percentages are normalised by logical CPU count; the background total cannot
-   exceed the system's active CPU.
-4. **Unknown is visible.** Missing sensors produce an explicit unavailable state with a reason, not a
-   placeholder number.
-5. **No elevation requirement.** The app runs as the current user. HWiNFO integration was removed in
-   1.0.2 and the app does not depend on external monitoring tools.
+1. The median of the first few seconds sets a baseline. Readings within 30% of that baseline form the ordinary load.
+2. For higher or lower readings, excursions separated by less than eight seconds count as one event. The largest event contributes at most the combined excess energy of the other events. This limits the effect of a one-off launch while retaining recurring costs.
+3. A sustained load change uses the most recent 30 seconds. The detector checks the direction of the change, its median and how long it lasted. During the transition the previous workload remains available in case the user switches back. Another 30 seconds of consistent activity establishes the new baseline.
+4. Exponential smoothing and an elapsed-time limit on changes keep the displayed estimate steady. Remaining Wh divided by the reference watts gives hours left. The chart range is independent of this calculation.
 
-## Data directory
+Power changes reset the estimate. A missing discharge reading suspends the forecast and a gap longer than 12 seconds resets it. The charge-time calculation uses a separate 20-second median.
 
-The app probes these locations and uses the first writable one:
+Run `python -m unittest discover -s tests -p test_runtime.py` to replay brief launches, repeated lookups, sustained video loads, recovery and missing readings.
+
+## Windows and history
+
+`main.py` owns the Tk loop. Tray and single-instance callbacks post work through a queue. The collector and NVML sampler close their own resources on shutdown. The application retains its chart history while the dashboard is hidden and skips drawing it until the window is restored.
+
+`readings.py` stores timestamped values. Changing the primary power source clears its series and preserves the independent CPU and GPU histories. `ui_chart.py` breaks the lines at missing samples. `placement.py` checks saved windows against the active displays and their work areas.
+
+## Local files
+
+The first writable directory is used in this order.
 
 1. `%APPDATA%\NotebookPowerMonitor\`
 2. `%LOCALAPPDATA%\NotebookPowerMonitor\`
-3. `<exe-directory>\NotebookPowerMonitor-data\`
-4. A temporary fallback
+3. `NotebookPowerMonitor-data\` alongside the executable
+4. A temporary directory
 
-`monitor.log` rotates at 768 KB and keeps three backups. `config.json` stores window geometry and
-floating-bar preferences only.
+`config.json` stores window placement, floating-bar visibility, tray behaviour and the selected chart range. `monitor.log` rotates at 768 KiB and keeps two backups. Diagnostic reports are assembled on the device.
 
-## Threading and shutdown
-
-The collector and GPU sampler are daemon threads. `MonitoringEngine.stop()` signals the collector,
-joins it, then closes PDH, WMI and NVML handles. Tk shutdown is guarded by `_closing` so queued
-callbacks cannot touch destroyed widgets.
-
-## Packaging
-
-The release is a PyInstaller **onedir** build. One-file mode was rejected because some Windows
-security policies deny temporary-directory execution. Runtime assets live inside the
-`notebook_power_monitor` package and are copied to `_MEIPASS/assets` in the frozen build.
-
-See [releasing.md](releasing.md) for the build and release checklist.
+See [releasing.md](releasing.md) for the Windows build and verification steps.

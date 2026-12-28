@@ -2,6 +2,7 @@
 
 from __future__ import annotations
 
+import runpy
 import shutil
 import zipfile
 from pathlib import Path
@@ -10,7 +11,8 @@ ROOT = Path(__file__).resolve().parent.parent
 APP = ROOT / "dist" / "电量哨兵"
 DOCS = ROOT / "docs"
 RELEASE = ROOT / "release"
-ZIP = RELEASE / "电量哨兵-v1.1.0.zip"
+VERSION = runpy.run_path(str(ROOT / "notebook_power_monitor" / "__init__.py"))["__version__"]
+ZIP = RELEASE / f"电量哨兵-v{VERSION}.zip"
 
 if not (APP / "电量哨兵.exe").is_file():
     raise SystemExit(f"missing app: {APP / '电量哨兵.exe'}")

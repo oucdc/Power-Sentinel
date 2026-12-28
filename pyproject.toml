@@ -39,7 +39,6 @@ dependencies = [
     "Pillow>=10.0",
     "pystray>=0.19.5",
     "pywin32>=306; sys_platform == 'win32'",
-    "WMI>=1.5.1; sys_platform == 'win32'",
 ]
 
 [project.optional-dependencies]

@@ -165,6 +165,7 @@ class NvmlReader:
             self._initialized = False
             self._handle = None
             return False
+        self._initialized = True
         try:
             count = ctypes.c_uint(0)
             rc = int(self._count_fn(ctypes.byref(count)))
@@ -196,7 +197,6 @@ class NvmlReader:
                 return False
             self._handle = chosen
             self._name = chosen_name
-            self._initialized = True
             self._init_error = ""
             LOG.info("NVML connected: %s", chosen_name)
             return True
@@ -351,6 +351,12 @@ class GpuSampler:
         self._thread.start()
 
     def _run(self) -> None:
+        try:
+            self._poll()
+        finally:
+            self._reader.close()
+
+    def _poll(self) -> None:
         while not self._stop.is_set():
             try:
                 reading = self._reader.read()
@@ -367,27 +373,26 @@ class GpuSampler:
                 self._last_status = self._reader.status()
             self._stop.wait(self._interval)
 
-    def latest(self) -> tuple[GpuNvmlReading, float]:
+    def sample(self) -> tuple[GpuNvmlReading, float, SourceStatus]:
+        """Capture a consistent reading/status pair without mutating past snapshots."""
         with self._lock:
             state = replace(self._state)
-        return state, max(0.0, time.time() - state.timestamp) if state.timestamp else 9999.0
-
-    def status(self) -> SourceStatus:
-        with self._lock:
-            status = self._last_status
-            state = replace(self._state)
-        if state.timestamp and not state.available:
+            status = replace(self._last_status, extra=self._last_status.extra.copy())
+        age = max(0.0, time.time() - state.timestamp) if state.timestamp else 0.0
+        if age > 3.5:
+            status.state, status.summary = "warn", "采样超时"
+            status.detail = "NVML 超过 3.5 秒无响应"
+        elif not state.available:
             status.detail = state.error or status.detail
             if status.state == "ok":
-                status.state = "warn"
-        return status
+                status.state, status.summary = "warn", "等待读数"
+        return state, age, status
 
     def stop(self) -> None:
         self._stop.set()
         thread = self._thread
         if thread and thread.is_alive():
             thread.join(timeout=2.5)
-        self._reader.close()
 
     @property
     def display_name(self) -> str:

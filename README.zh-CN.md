@@ -1,135 +1,69 @@
-# 电量哨兵 · Notebook Power Monitor
+# 电量哨兵
 
-[English](README.md) | **简体中文**
+[English](README.md) · 简体中文
 
-[![CI](https://github.com/oucdc/Power-Sentinel/actions/workflows/ci.yml/badge.svg)](https://github.com/oucdc/Power-Sentinel/actions/workflows/ci.yml)
-[![Platform](https://img.shields.io/badge/platform-Windows%2010%2F11-0078D4)](https://www.microsoft.com/windows)
-[![Python](https://img.shields.io/badge/python-3.10%2B-3776AB)](https://www.python.org/)
-[![License](https://img.shields.io/badge/license-MIT-green)](LICENSE)
+在 Windows 笔记本上查看实时功耗、剩余续航和后台 CPU 占用。解压 [发布包](https://github.com/oucdc/Power-Sentinel/releases)，保留同目录的 `_internal`，双击 `电量哨兵.exe`。
 
-面向 Windows 游戏本 / 高性能笔记本的实时能耗监控工具：深色中文界面、顶部悬浮条、系统托盘，双击即可运行。
+![电量哨兵主窗口示例](docs/images/dashboard.png)
 
-CPU 功耗来自 Windows RAPL，GPU 功耗/温度来自 NVIDIA NVML，电池来自 WMI/ACPI。不插电时总功耗使用电池放电实测；插电时使用 **CPU+GPU 双烤合计**，界面明确标注为“计算值”，不冒充墙插整机输入功率。
+## 看懂功耗与续航
 
-![仪表盘](docs/images/dashboard.png)
+| 读数 | 含义 |
+| --- | --- |
+| CPU + GPU 合计 | 插电时显示处理器封装和独立显卡的功耗之和 |
+| 电池放电功率 | 使用电池时，电池此刻输出的功率 |
+| 整机功耗 | 设备提供 Windows Power Meter 时的备用读数 |
+| 续航参考功耗 | 根据最近的电池放电情况估算接下来的平均功耗 |
+| 预计续航 | 当前剩余容量（Wh）除以续航参考功耗（W） |
+| 距充满 | 剩余待充容量除以最近 20 秒的充电功率中位数 |
 
-## 功能
+刚开始使用电池时，前 20 秒显示「初估续航」。打开应用、加载视频产生的短时峰值会出现在曲线上。剩余容量已经计入这段耗电，偶发峰值对后续预测的影响很小。反复打开视频时，预测会逐步纳入这些额外开销。持续切换到新负载约半分钟后，预测会加快调整。
 
-- **CPU 功耗**：Windows RAPL `Energy Meter(RAPL_Package0_PKG)`。
-- **GPU 功耗、温度、占用率**：NVIDIA NVML，与 NVIDIA App 同源。
-- **总功耗**：不插电用电池放电实测；插电用 CPU+GPU 双烤合计，界面标注“计算值”。
-- **电池续航**：用当前剩余 Wh 和实测放电功率估算，不是只看百分比。
-- **后台进程活动**：排除 `System Idle Process` 和前台进程，每个进程上限 100%，后台总计不超过全机活动 CPU。
-- **主窗口 + 置顶悬浮条 + 托盘**。
-- **90 秒功耗趋势图**、数据源状态、可复制的诊断信息。
-- **混合显卡 / MUX 友好**：独显休眠或断电时 GPU 明确显示不可用，不显示旧值；CPU、电池、进程数据不受影响。
-- **单实例**：再次启动会唤醒已有窗口。
-- **无网络请求、无遥测、不捆绑第三方监控工具。**
+比如电池还剩 60 Wh，办公功耗为 12 W，预计可用 5 小时。短时以 60 W 运行 12 秒，耗电 0.2 Wh。回到原来的办公负载，预计还可用约 4 小时 59 分钟。
 
-## 下载
+![电池供电与续航示例](docs/images/battery.png)
 
-从 GitHub Releases 下载最新的 `电量哨兵-vX.Y.Z.zip`，解压后双击 `电量哨兵.exe`。
+## 日常操作
 
-> 必须保留同目录下的 `_internal` 文件夹，不要只复制 EXE。
+- **查趋势**　选择 30 秒、90 秒或 5 分钟。鼠标移到曲线上可以查看当时的读数，也可以用 Tab 选中图表后按左右方向键逐点查看。平均值和峰值随时间范围更新。
+- **查进程**　后台列表按 CPU 占用排序，显示占用最高的五个进程。进程号（PID）用于区分同名进程。短条比较列表内的相对大小，百分比按全机 CPU 计算。
+- **用悬浮条**　拖动调整位置，双击打开主窗口，右键打开菜单。时间按小时和分钟显示。
+- **收至托盘**　默认关闭主窗口后继续监测。在托盘菜单中取消「关闭窗口时收至托盘」，即可改为关闭时退出。再次启动程序会唤醒已有窗口。
 
-## 从源码运行
+![悬浮条](docs/images/floating-bar.png)
 
-要求：Windows 10/11、64 位 Python 3.10+；GPU 数据需要 NVIDIA 驱动。克隆或下载仓库后，在仓库根目录运行：
+| 快捷键 | 操作 |
+| --- | --- |
+| F1 | 打开数据源与诊断 |
+| Ctrl + Shift + F | 显示或隐藏悬浮条 |
+| Ctrl + Q | 退出程序 |
+| Esc | 关闭诊断窗口或收起图表提示 |
+
+## 数据源与诊断
+
+![数据源与诊断示例](docs/images/data-sources.png)
+
+| 项目 | 来源 |
+| --- | --- |
+| CPU 功耗 | Windows RAPL 能量计数器 |
+| GPU 功耗、温度和占用率 | NVIDIA 驱动提供的 NVML |
+| 电量、容量、充放电功率 | WMI 和 ACPI 电池接口 |
+| CPU 占用 | Windows 系统与进程计时器 |
+
+「—」表示当前缺少读数。独显休眠时，CPU 和电池仍可单独查看。切换供电方式后，主功耗曲线和统计使用新来源的数据。图表在缺测处断开。
+
+按 F1 可以查看每个数据源的状态、复制诊断信息或打开日志目录。应用在本机运行。配置与日志优先存放在 `%APPDATA%\NotebookPowerMonitor\`，复制的诊断信息省略前台应用名和本机日志路径。
+
+## 源码运行
+
+适用于 Windows 10 / 11 和 64 位 Python 3.10 及以上版本。获取 [项目源码](https://github.com/oucdc/Power-Sentinel) 后，在项目根目录运行以下命令。
 
 ```powershell
-git clone https://github.com/oucdc/Power-Sentinel.git
-cd Power-Sentinel
 py -3 -m venv .venv
-.\.venv\Scripts\Activate.ps1
-python -m pip install -e ".[dev]"
-python -m notebook_power_monitor
+.\.venv\Scripts\python.exe -m pip install -e ".[dev]"
+.\.venv\Scripts\python.exe -m notebook_power_monitor
 ```
 
-安装后也可以运行：
+使用 `--demo` 查看演示模式，`--no-floating` 启动时隐藏悬浮条，`--sources` 打开诊断窗口。
 
-```powershell
-notebook-power-monitor
-```
-
-### 构建 Windows 发布版
-
-```powershell
-Set-ExecutionPolicy -Scope Process Bypass
-.\scripts\build.ps1
-python .\scripts\package_release.py
-```
-
-目录版输出到 `dist\电量哨兵\`，发布 ZIP 输出到 `release\`。详见 [docs/releasing.md](docs/releasing.md)。
-
-## 数据来源
-
-| 指标 | 来源 | 读不到时 |
-|---|---|---|
-| CPU 功耗 | Windows RAPL / PDH 能量计数器 | 显示“不可用”并说明原因 |
-| GPU 功耗/温度 | NVIDIA NVML | 独显休眠时整个 GPU 卡片不可用 |
-| 总功耗 | 插电：CPU+GPU 双烤合计（计算值）；不插电：电池放电实测 | CPU/GPU 任一功率缺失且无 Power Meter 时显示“不可用” |
-| CPU 温度 | 原生接口无可靠来源 | `—` |
-| GPU 温度 | NVIDIA NVML | `—` |
-| 电池 | WMI `root\wmi:BatteryStatus` + ACPI 电池信息 | 只显示百分比，不伪造功率 |
-| 后台 CPU | `GetSystemTimes` / `GetProcessTimes` | 不可用时显示占位，不编造数值 |
-
-### 总功耗怎么算？
-
-**不插电**：使用电池放电实测（直流侧），保留原功能。
-
-**插电**：显示 `CPU 功耗 + GPU 功耗`，标题为 **双烤功耗合计**，并标注 **计算值**。这是双烤时的部件合计，不含屏幕、内存、硬盘、风扇、VRM 和供电损耗，因此不是墙插整机输入功率，不能直接和插座功率计对比。
-
-插电时如果 CPU 或 GPU 其中一个功率不可用，会回退到真实的 Windows Power Meter 读数；两者都没有时明确显示不可用。
-
-CPU 温度被刻意留空。Windows 没有可靠的原生封装温度接口，程序不会显示一个看起来合理但可能错误的数值。
-
-### 独显休眠 / MUX 切换
-
-NVML 是 GPU 数据的“存活门控”：NVML 报错、读数为 0、或超过 3.5 秒没有新样本时，GPU 卡片显示不可用。CPU RAPL 与电池 WMI 和显卡状态独立，所以切换 MUX 或独显休眠不会导致 CPU/电池读数消失。
-
-## 隐私
-
-- 无网络请求、遥测或统计。
-- 配置和日志位于 `%APPDATA%\NotebookPowerMonitor\`（不可写时自动回退到程序目录）。
-- 只有点击“复制诊断”时才会写入剪贴板。
-- 提交 Issue 前请自行隐去机器名、用户名和本地路径。
-
-## 项目结构
-
-```text
-notebook_power_monitor/   应用包
-  assets/                 运行时图标
-  battery.py              WMI / ACPI 电池读取
-  collector.py            原生数据源融合与续航估算
-  gpu.py                  NVML 采样与休眠门控
-  processes.py            Win32 进程统计
-  rapl.py                 RAPL / Power Meter PDH 计数器
-  ui_cards.py             主界面卡片
-  floating.py             悬浮条
-  dialogs.py              数据源诊断
-  main.py                 生命周期、DPI、单实例
-docs/                     架构、发布说明、截图
-packaging/windows/        manifest 与版本资源
-scripts/                  构建、图标、发布、截图脚本
-tests/                    单元测试
-```
-
-更多说明：[docs/architecture.md](docs/architecture.md)。
-
-## 已知限制
-
-- 仅支持 Windows；界面目前为简体中文。
-- 插电总功耗是 CPU+GPU 双烤计算值，不是墙插输入功率；真实交流功率仍需墙插功率计。
-- CPU 温度没有可信的原生来源，因此不显示。
-- 电池放电功率依赖固件/WMI 支持。
-- 本工具显示传感器读数，不是经过校准的实验室功率计。
-
-## 参与贡献
-
-欢迎提交 Issue 和 Pull Request。提交 PR 前请阅读 [CONTRIBUTING.md](CONTRIBUTING.md)；参与本项目即表示同意 [CODE_OF_CONDUCT.md](CODE_OF_CONDUCT.md)。
-
-安全漏洞请按 [SECURITY.md](SECURITY.md) 私下报告，不要开公开 Issue。
-
-## 许可
-
-MIT，详见 [LICENSE](LICENSE)。
+[架构与预测方法](docs/architecture.md) · [构建说明](docs/releasing.md) · [安全报告](SECURITY.md) · [MIT 许可](LICENSE)

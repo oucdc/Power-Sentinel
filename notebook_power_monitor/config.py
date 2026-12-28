@@ -16,6 +16,7 @@ DEFAULTS: dict[str, Any] = {
     "main_geometry": "",
     "main_zoomed": False,
     "close_to_tray": True,
+    "history_seconds": 90,
 }
 
 CONFIG_PATH = app_data_dir() / "config.json"
@@ -31,7 +32,12 @@ class Config:
             raw = json.loads(CONFIG_PATH.read_text(encoding="utf-8"))
             if isinstance(raw, dict):
                 for key, value in raw.items():
-                    if key in DEFAULTS:
+                    if key not in DEFAULTS:
+                        continue
+                    if key in ("floating_x", "floating_y"):
+                        if value is None or (type(value) is int and abs(value) < 1_000_000):
+                            self._data[key] = value
+                    elif type(value) is type(DEFAULTS[key]):
                         self._data[key] = value
         except FileNotFoundError:
             pass

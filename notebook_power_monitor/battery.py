@@ -1,12 +1,4 @@
-"""Battery state through ACPI and the Windows WMI battery class.
-
-The ACPI battery driver exposes design/full-charge capacity through its device
-IOCTL.  On this laptop the dynamic status IOCTL returns an all-zero buffer, so
-the live remaining capacity, voltage and charge/discharge rate are read from
-the same ``root\\wmi:BatteryStatus`` provider that Windows itself uses.  Both
-are real firmware-backed values; if neither reports power we return
-``power_w=None`` rather than guessing from CPU/GPU power.
-"""
+"""Battery state through ACPI, WMI and GetSystemPowerStatus."""
 
 from __future__ import annotations
 
@@ -225,7 +217,7 @@ def _power_status() -> tuple[bool | None, float | None, bool, str]:
 class _WmiBattery:
     """Small, reused WMI client for root\\wmi:BatteryStatus.
 
-    ``wmi`` is imported lazily so the rest of the module (and the source-tree
+    pywin32 is imported lazily so the rest of the module (and the source-tree
     diagnostics) remain usable if pywin32 is not installed.  COM is initialised
     on the collector thread that performs the queries.
     """
@@ -235,6 +227,17 @@ class _WmiBattery:
         self._thread_id: int | None = None
         self._error = ""
         self._logged = False
+        self._initialized = False
+
+    def close(self) -> None:
+        if self._thread_id == threading.get_ident():
+            import pythoncom
+
+            self._client = None
+            if self._initialized:
+                pythoncom.CoUninitialize()
+                self._initialized = False
+            self._thread_id = None
 
     @property
     def error(self) -> str:
@@ -243,7 +246,7 @@ class _WmiBattery:
     def read(self) -> dict | None:
         try:
             import pythoncom
-            import wmi
+            from win32com.client import GetObject
         except Exception as exc:
             self._error = f"WMI 组件不可用：{exc}"
             return None
@@ -251,24 +254,24 @@ class _WmiBattery:
         if self._thread_id != ident:
             try:
                 pythoncom.CoInitialize()
+                self._initialized = True
             except Exception:
                 pass
             self._client = None
             self._thread_id = ident
         try:
             if self._client is None:
-                self._client = wmi.WMI(namespace="root\\wmi")
-            rows = list(self._client.BatteryStatus())
+                self._client = GetObject(r"winmgmts:root\wmi")
+            rows = list(self._client.ExecQuery("SELECT * FROM BatteryStatus"))
             if not rows:
                 self._error = "WMI 未返回 BatteryStatus"
                 return None
 
             def number(obj, name: str) -> int:
                 try:
-                    value = getattr(obj, name, 0)
-                    return int(value or 0)
+                    return int(getattr(obj, name, None))
                 except (TypeError, ValueError):
-                    return 0
+                    return -1
 
             row = max(rows, key=lambda item: number(item, "RemainingCapacity"))
             remaining = number(row, "RemainingCapacity")
@@ -276,16 +279,17 @@ class _WmiBattery:
             discharge_rate = number(row, "DischargeRate")
             voltage = number(row, "Voltage")
             valid_remaining = 0 <= remaining <= 300_000
-            valid_rate = 0 <= charge_rate <= 300_000 and 0 <= discharge_rate <= 300_000
+            valid_charge = 0 <= charge_rate <= 300_000
+            valid_discharge = 0 <= discharge_rate <= 300_000
             valid_voltage = 1_000 <= voltage <= 30_000
-            if not (valid_remaining or valid_rate or valid_voltage):
+            if not (valid_remaining or valid_charge or valid_discharge or valid_voltage):
                 self._error = "WMI BatteryStatus 返回无效数值"
                 return None
             self._error = ""
             return {
                 "remaining_mwh": remaining if valid_remaining else None,
-                "charge_rate_mw": charge_rate if valid_rate else None,
-                "discharge_rate_mw": discharge_rate if valid_rate else None,
+                "charge_rate_mw": charge_rate if valid_charge else None,
+                "discharge_rate_mw": discharge_rate if valid_charge else None,
                 "voltage_mv": voltage if valid_voltage else None,
                 "charging": bool(getattr(row, "Charging", False)),
                 "discharging": bool(getattr(row, "Discharging", False)),
@@ -315,6 +319,10 @@ class BatteryReader:
         self.last_success = 0.0
 
     def close(self) -> None:
+        self._wmi.close()
+        self._close_device()
+
+    def _close_device(self) -> None:
         if self._handle:
             kernel32.CloseHandle(self._handle)
             self._handle = None
@@ -459,11 +467,14 @@ class BatteryReader:
         opened = self._open()
         if opened:
             tag = self._query_tag()
-            if tag is None:
+            if not tag:
+                tag = None
                 self.last_error = f"QueryTag 失败 (WinError {ctypes.get_last_error()})"
-                self.close()
+                self._close_device()
             else:
-                if self._tag != tag or self._info is None or now - self._info_ts > 60:
+                if self._tag != tag:
+                    self._info = None
+                if self._info is None or now - self._info_ts > 60:
                     new_info = self._query_info(tag)
                     if new_info is not None:
                         self._tag = tag
@@ -581,7 +592,7 @@ class BatteryReader:
             rate_w = 0.0
         power_w: float | None = None
         if charging or discharging:
-            if rate_w >= 0.05:
+            if rate_w > 0.05 and not capacity_relative:
                 power_w = rate_w
         if charging:
             direction = "charging"
@@ -631,7 +642,6 @@ class BatteryReader:
 
     def status(self, raw: BatteryRaw | None = None) -> SourceStatus:
         raw = raw or self._last_raw
-        time.time()
         if raw is None:
             return SourceStatus("battery", "电池", "off", "尚未读取", self.last_error)
         if not raw.present:
@@ -663,12 +673,15 @@ class BatteryReader:
             bits.append(f"放电 {raw.power_w:.1f} W")
         detail = " · ".join(bits) or (raw.detail or "电池数据可用")
         summary = "实时读取"
-        if raw.power_w is None and raw.direction in ("charging", "discharging"):
-            summary = "容量可用 · 功率不可用"
+        partial = raw.power_w is None and raw.direction in ("charging", "discharging")
+        if partial:
+            summary = "电池未报告充放电功率"
+        elif raw.remaining_wh is None:
+            summary = "电量百分比"
         return SourceStatus(
             "battery",
             "电池",
-            "ok" if raw.power_w is not None or raw.remaining_wh is not None else "warn",
+            "warn" if partial or raw.remaining_wh is None else "ok",
             summary,
             detail,
             raw.timestamp,

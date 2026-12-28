@@ -160,7 +160,7 @@ def fmt_pct(value: float | None, digits: int = 1, dash: str = "—") -> str:
 def fmt_wh(value: float | None) -> str:
     if not is_number(value):
         return "—"
-    return f"{float(value) / 1000.0:.1f} Wh"
+    return f"{float(value):.1f} Wh"
 
 
 def fmt_runtime(seconds: float | None) -> str:

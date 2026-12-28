@@ -9,10 +9,10 @@ Update all of these together:
 1. `notebook_power_monitor/__init__.py` — `__version__`
 2. `packaging/windows/version_info.txt` — `filevers`, `prodvers`, `FileVersion`, `ProductVersion`
 3. `CHANGELOG.md` — add a dated section
-4. `scripts/package_release.py` — ZIP filename
+4. `packaging/windows/app.manifest` — assembly version
 5. Any version statement in the READMEs if present
 
-The Python package version is read from `notebook_power_monitor.__version__` by `pyproject.toml`.
+The Python package and ZIP versions are read from `notebook_power_monitor.__version__` by `pyproject.toml`.
 
 ## Pre-flight checks
 
@@ -29,7 +29,9 @@ Start the real app and verify:
 - Battery percentage and charging/discharging state.
 - Floating bar, tray menu and single-instance activation.
 - GPU card becomes unavailable after the dGPU sleeps; no stale values remain.
-- Total power is unavailable on AC when Windows Power Meter has no reading.
+- The AC reading is CPU package plus GPU power. If either is missing, check the Power Meter fallback.
+- On DC, check the live power, reference rate and estimated runtime during a short launch.
+- Switch chart ranges, inspect values and test window restoration across monitors.
 
 ## Build
 
@@ -57,7 +59,7 @@ Get-FileHash .\release\电量哨兵-vX.Y.Z.zip -Algorithm SHA256
 
 ## GitHub release
 
-- Tag: `vX.Y.Z` (for example `v1.1.0`).
+- Tag: `vX.Y.Z` (for example `v1.2.0`).
 - Title: `电量哨兵 vX.Y.Z`.
 - Attach only the release ZIP, not `build/`, `dist/` or logs.
 - Paste the relevant `CHANGELOG.md` section into the release notes.
