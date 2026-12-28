@@ -22,9 +22,9 @@ Win32 system and CPU times ───┘         │
 
 `runtime.py` keeps up to five minutes of discharge intervals in memory. Each interval is weighted by its duration. The instantaneous battery reading drives the live chart. A separate reference rate drives the estimated runtime.
 
-1. The median of the first few seconds sets a baseline. Readings within 30% of that baseline form the ordinary load.
+1. The median of the first few seconds sets a baseline. During the first 20 seconds, a drop of more than 30% across at least two intervals lasting five seconds in total can replace a high startup baseline. Readings within 30% of that baseline form the ordinary load.
 2. For higher or lower readings, excursions separated by less than eight seconds count as one event. The largest event contributes at most the combined excess energy of the other events. This limits the effect of a one-off launch while retaining recurring costs.
-3. A sustained load change uses the most recent 30 seconds. The detector checks the direction of the change, its median and how long it lasted. During the transition the previous workload remains available in case the user switches back. Another 30 seconds of consistent activity establishes the new baseline.
+3. A sustained load change uses the most recent 30 seconds. At least 27 seconds must be more than 8% above or below the baseline, with a median change above 15% in the same direction. During the transition the previous workload remains available in case the user switches back. Another 30 seconds of consistent activity establishes the new baseline.
 4. Exponential smoothing and an elapsed-time limit on changes keep the displayed estimate steady. Remaining Wh divided by the reference watts gives hours left. The chart range is independent of this calculation.
 
 Power changes reset the estimate. A missing discharge reading suspends the forecast and a gap longer than 12 seconds resets it. The charge-time calculation uses a separate 20-second median.

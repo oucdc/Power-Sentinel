@@ -44,6 +44,27 @@ class RuntimeTests(unittest.TestCase):
         self.assertAlmostEqual(after, 299 * 60)
         self.assertAlmostEqual(engine._runtime_power_w, 12)
 
+    def test_launch_already_in_progress_at_unplug(self) -> None:
+        for dt in (0.5, 1, 2, 5):
+            with self.subTest(interval=dt):
+                # A launch spans the first twelve seconds after unplugging.
+                trace = replay([60 if i * dt < 12 else 12 for i in range(1 + int(90 / dt))], dt)
+                self.assertEqual(trace[0], 60)
+                self.assertAlmostEqual(trace[int(20 / dt)], 12)
+                self.assertAlmostEqual(trace[-1], 12)
+
+    def test_initial_dip_and_initial_spike_need_confirmation(self) -> None:
+        dip = replay([40] * 9 + [8] * 4 + [40] * 25)
+        self.assertAlmostEqual(min(dip), 40)
+        spike = replay([12] * 7 + [60] * 17 + [12] * 60)
+        self.assertAlmostEqual(max(spike), 12)
+
+    def test_modest_sustained_change_and_return(self) -> None:
+        # A light video workload can be just a few watts above office work.
+        trace = replay([12] * 300 + [15] * 120 + [12] * 120)
+        self.assertAlmostEqual(trace[389], 15, delta=0.3)
+        self.assertAlmostEqual(trace[509], 12, delta=0.3)
+
     def test_short_launch_at_different_sampling_intervals(self) -> None:
         for dt in (0.5, 1, 2, 5):
             with self.subTest(interval=dt):
@@ -90,6 +111,26 @@ class RuntimeTests(unittest.TestCase):
                 model.update(t + 1, 14)
         self.assertAlmostEqual(model.duration, 300)
         self.assertAlmostEqual(model.update(300, 12), 12.4, delta=0.04)
+
+    def test_brief_meter_dropout_before_launch_preserves_dc_baseline(self) -> None:
+        engine = MonitoringEngine()
+        office = BatteryRaw(
+            present=True,
+            ac_online=False,
+            discharging=True,
+            direction="discharging",
+            remaining_wh=60,
+            power_w=12,
+        )
+        for second in range(100):
+            engine._runtime_estimate(office, second)
+        missing = BatteryRaw(present=True, ac_online=False)
+        self.assertEqual(engine._runtime_estimate(missing, 100), (None, None))
+        self.assertIsNone(engine._runtime_power_w)
+        launch = replace(office, power_w=60)
+        self.assertEqual(engine._runtime_estimate(launch, 102), (18000, None))
+        self.assertEqual(engine._runtime_estimate(missing, 105), (None, None))
+        self.assertEqual(engine._runtime_estimate(launch, 120), (3600, None))
 
     def test_direction_changes_drop_history(self) -> None:
         engine = MonitoringEngine()

@@ -6,6 +6,7 @@ import math
 from collections import deque
 from dataclasses import dataclass
 
+INITIAL_S = 20
 HISTORY_S = 300
 BURST_GAP_S = 8
 CHANGE_S = 30
@@ -82,17 +83,30 @@ class DischargeForecast:
     def duration(self) -> float:
         return sum(s.duration for s in self.samples)
 
+    def _startup_drop(self) -> float | None:
+        """Detect a launch already in progress at the first battery reading."""
+        lower = []
+        for sample in reversed(self.samples):
+            if sample.watts >= self._center * 0.7:
+                break
+            lower.append(sample)
+        # A confirmed drop during warm-up can replace an all-spike baseline.
+        # An upward spike still has to pass the sustained-change test.
+        if len(lower) >= 2 and sum(s.duration for s in lower) >= 5:
+            return _median(lower)
+        return None
+
     def _target(self, now: float) -> float:
         # Keep the original workload during a provisional change. If a launch
         # ends just as it crosses the threshold the forecast can recover at once.
         recent = [s for s in self.samples if s.end > now - CHANGE_S]
-        high, low = self._center * 1.15, self._center * 0.85
+        high, low = self._center * 1.08, self._center * 0.92
         above = sum(s.end - max(s.start, now - CHANGE_S) for s in recent if s.watts > high)
         below = sum(s.end - max(s.start, now - CHANGE_S) for s in recent if s.watts < low)
         middle = _median(recent)
         shifted = (
-            above >= 0.9 * CHANGE_S and middle > self._center * 1.25 and recent[-1].watts > high
-        ) or (below >= 0.9 * CHANGE_S and middle < self._center * 0.80 and recent[-1].watts < low)
+            above >= 0.9 * CHANGE_S and middle > self._center * 1.15 and recent[-1].watts > high
+        ) or (below >= 0.9 * CHANGE_S and middle < self._center * 0.85 and recent[-1].watts < low)
         if shifted:
             if self._change_start is None:
                 self._change_start = now
@@ -134,9 +148,12 @@ class DischargeForecast:
         if head.start < now - HISTORY_S:
             self.samples[0] = Interval(now - HISTORY_S, head.end, head.watts)
         previous = self._reference
-        if previous is None or self.duration <= 5:
+        duration = self.duration
+        if previous is None or duration <= 5:
             self._center = _median(list(self.samples))
             self._reference = self._center
+        elif duration <= INITIAL_S and (lower := self._startup_drop()) is not None:
+            self._center = self._reference = lower
         else:
             target = self._target(now)
             # Never extend a large correction against a clear reversal of load.
@@ -144,7 +161,7 @@ class DischargeForecast:
                 target < previous and watts > 1.3 * previous
             ):
                 return previous
-            tau = 12 if now < self._fast_until or self.duration < 60 else 35
+            tau = 12 if now < self._fast_until or duration < 60 else 35
             alpha = -math.expm1(-dt / tau)
             adjusted = previous + alpha * (target - previous)
             limit = math.exp(0.05 * dt)

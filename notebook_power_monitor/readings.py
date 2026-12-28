@@ -7,6 +7,7 @@ from dataclasses import dataclass, replace
 from statistics import fmean
 
 from .models import BatteryInfo, Snapshot
+from .runtime import INITIAL_S
 from .util import fmt_power, fmt_short_runtime
 
 PERIODS = {30: "30 秒", 90: "90 秒", 300: "5 分钟"}
@@ -47,7 +48,7 @@ def battery_time(bat: BatteryInfo) -> tuple[str, float | None]:
     if bat.charging:
         return "距充满", bat.time_to_full_seconds
     if bat.ac_online is not True and (bat.discharging or bat.ac_online is False):
-        if bat.runtime_seconds is not None and bat.runtime_sample_s < 20:
+        if bat.runtime_seconds is not None and bat.runtime_sample_s < INITIAL_S:
             return "初估续航", bat.runtime_seconds
         return "预计续航", bat.runtime_seconds
     return "", None

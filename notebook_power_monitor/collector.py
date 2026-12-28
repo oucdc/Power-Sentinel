@@ -132,13 +132,23 @@ class MonitoringEngine:
     ) -> tuple[float | None, float | None]:
         now = time.monotonic() if now is None else now
         direction = raw.direction
+        self._runtime_power_w = None
+        # The driver can briefly lose both its status flags and wattage.
+        # Preserve the baseline if Windows still confirms battery operation.
+        if (
+            raw.present
+            and raw.ac_online is False
+            and direction == "unknown"
+            and self._last_direction == "discharging"
+        ):
+            self._discharge.update(now, None)
+            return None, None
         if raw.ac_online and direction == "discharging":
             direction = "idle"
         if direction != self._last_direction:
             self._discharge.reset()
             self._charge_history.clear()
             self._last_direction = direction
-        self._runtime_power_w = None
         if direction == "discharging":
             rate = self._discharge.update(now, raw.power_w)
             if rate is not None and raw.remaining_wh is not None:
