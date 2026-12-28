@@ -27,7 +27,7 @@ from .ui_theme import (
     Panel,
     Theme,
 )
-from .util import APP_NAME, APP_VERSION, app_data_dir, fmt_age, fmt_clock, fmt_pct, fmt_wh
+from .util import APP_NAME, APP_VERSION, fmt_age, fmt_clock, fmt_pct, fmt_wh, log_path
 
 STATES = {"ok": "正常", "warn": "部分可用", "off": "未启用", "error": "异常"}
 
@@ -295,8 +295,12 @@ class SourceDialog:
         self.focus()
 
     def open_logs(self) -> None:
+        path = log_path()
+        if path is None:
+            messagebox.showinfo("日志目录", "本次运行未写入日志。", parent=self.win)
+            return
         try:
-            os.startfile(str(app_data_dir()))
+            os.startfile(str(path.parent))
         except OSError as exc:
             messagebox.showwarning("无法打开日志目录", str(exc), parent=self.win)
 

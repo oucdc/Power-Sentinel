@@ -9,6 +9,7 @@ import os
 import sys
 import tempfile
 import time
+from collections.abc import Iterator
 from pathlib import Path
 
 from . import __app_name__, __version__
@@ -22,49 +23,38 @@ _APP_DIR: Path | None = None
 def _writable_dir(path: Path) -> bool:
     try:
         path.mkdir(parents=True, exist_ok=True)
-        probe = path / ".write-test"
-        probe.write_text("ok", encoding="utf-8")
-        probe.unlink(missing_ok=True)
+        # An explicit directory also works when the system temp folder is
+        # unavailable. Concurrent instances must never share a probe file.
+        with tempfile.TemporaryFile(dir=path) as probe:
+            probe.write(b"ok")
         return True
-    except Exception:
+    except OSError:
         return False
 
 
-def app_data_dir() -> Path:
-    """Return a writable per-user data directory.
-
-    The installed/frozen executable can be subjected to third-party security
-    policies that deny writes to Roaming AppData while still allowing writes
-    next to the EXE.  Probe a few locations instead of silently losing the
-    configuration and log.
-    """
-    global _APP_DIR
-    if _APP_DIR is not None:
-        return _APP_DIR
-    candidates: list[Path] = []
-    roaming = os.environ.get("APPDATA")
-    local = os.environ.get("LOCALAPPDATA")
-    if roaming:
-        candidates.append(Path(roaming) / APP_ID)
-    if local:
-        candidates.append(Path(local) / APP_ID)
+def _data_locations() -> Iterator[Path]:
+    for variable in ("APPDATA", "LOCALAPPDATA"):
+        value = os.environ.get(variable)
+        if value:
+            yield Path(value) / APP_ID
+    yield Path(sys.executable).parent / f"{APP_ID}-data"
+    # Resolving the system temp directory itself can raise FileNotFoundError.
     try:
-        exe_dir = Path(sys.executable).resolve().parent
-        candidates.append(exe_dir / "NotebookPowerMonitor-data")
-    except Exception:
-        pass
-    candidates.append(Path(tempfile.gettempdir()) / APP_ID)
-    seen: set[str] = set()
-    for candidate in candidates:
-        key = str(candidate).lower()
-        if key in seen:
-            continue
-        seen.add(key)
-        if _writable_dir(candidate):
-            _APP_DIR = candidate
-            return candidate
-    # Let the caller's own error handling deal with the unwritable path.
-    _APP_DIR = candidates[0] if candidates else Path.home() / ("." + APP_ID)
+        yield Path(tempfile.gettempdir()) / APP_ID
+    except OSError:
+        return
+
+
+def app_data_dir() -> Path:
+    """Use the first writable location, or read existing settings in place."""
+    global _APP_DIR
+    if _APP_DIR is None:
+        locations = _data_locations()
+        first = next(locations)
+        if _writable_dir(first):
+            _APP_DIR = first
+        else:
+            _APP_DIR = next((path for path in locations if _writable_dir(path)), first)
     return _APP_DIR
 
 
@@ -111,8 +101,8 @@ def setup_logging() -> logging.Logger:
         logger.addHandler(handler)
         logger.info("Logging to %s", path)
     except Exception:
-        fallback = Path(tempfile.gettempdir()) / "NotebookPowerMonitor-monitor.log"
         try:
+            fallback = Path(tempfile.gettempdir()) / f"{APP_ID}-monitor.log"
             handler = logging.handlers.RotatingFileHandler(
                 fallback, maxBytes=512 * 1024, backupCount=1, encoding="utf-8"
             )
@@ -120,14 +110,20 @@ def setup_logging() -> logging.Logger:
             logger.addHandler(handler)
             logger.exception("Primary log path failed (%s); using %s", path, fallback)
         except Exception:
-            logger.addHandler(logging.NullHandler())
+            if not logger.handlers:
+                logger.addHandler(logging.NullHandler())
             logger.exception("Could not create any log file")
-        if not logger.handlers:
-            logger.addHandler(logging.NullHandler())
     return logger
 
 
 LOG = setup_logging()
+
+
+def log_path() -> Path | None:
+    for handler in LOG.handlers:
+        if isinstance(handler, logging.FileHandler):
+            return Path(handler.baseFilename)
+    return None
 
 
 def clamp(value: float, low: float, high: float) -> float:

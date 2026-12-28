@@ -5,13 +5,10 @@ from __future__ import annotations
 import ctypes
 import queue
 import sys
-import tempfile
 import time
 import tkinter as tk
-import traceback
 from collections.abc import Callable
 from ctypes import wintypes
-from pathlib import Path
 from tkinter import messagebox
 
 from .collector import DemoEngine, MonitoringEngine
@@ -29,7 +26,7 @@ from .util import (
     APP_NAME,
     APP_VERSION,
     LOG,
-    app_data_dir,
+    log_path,
     resource_icon_path,
 )
 
@@ -223,8 +220,7 @@ class PowerMonitorApp:
                 pass
 
     def _start_tray(self) -> None:
-        self.tray.start()
-        if self.tray.available:
+        if self.tray.start():
             self.tray.update(self._shown, self._stale)
 
     def _show_initial_floating(self) -> None:
@@ -327,15 +323,6 @@ class PowerMonitorApp:
                 self._last_seq = snap.seq
         except Exception:
             LOG.exception("UI refresh failed")
-            try:
-                with open(
-                    Path(tempfile.gettempdir()) / "NotebookPowerMonitor-ui-error.log",
-                    "a",
-                    encoding="utf-8",
-                ) as handle:
-                    traceback.print_exc(file=handle)
-            except Exception:
-                pass
         finally:
             if not self._closing:
                 self._tick_job = self.root.after(300, self._tick)
@@ -434,11 +421,16 @@ class PowerMonitorApp:
         try:
             messagebox.showerror(
                 "电量哨兵遇到错误",
-                f"{value}\n\n日志文件\n{app_data_dir() / 'monitor.log'}",
+                _error_details(value),
                 parent=self.root,
             )
         except Exception:
             pass
+
+
+def _error_details(error: Exception) -> str:
+    path = log_path()
+    return f"{error}\n\n日志文件\n{path}" if path else str(error)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -484,12 +476,12 @@ def main(argv: list[str] | None = None) -> int:
         root.mainloop()
         instance.close()
         return 0
-    except Exception:
+    except Exception as exc:
         LOG.exception("Fatal application error")
         try:
             messagebox.showerror(
                 "电量哨兵启动失败",
-                f"程序启动失败，详情见日志：\n{app_data_dir() / 'monitor.log'}",
+                _error_details(exc),
                 parent=root,
             )
         except Exception:

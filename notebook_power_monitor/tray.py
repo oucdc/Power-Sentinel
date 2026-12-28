@@ -50,6 +50,35 @@ def _load_image(icon_path: Path | None):
     return _fallback_image()
 
 
+def _icon_type(icon_path: Path | None):
+    """Reuse the bundled ICO on Windows, avoiding pystray's temporary file."""
+    if not icon_path or not icon_path.is_file():
+        return pystray.Icon
+    try:
+        from pystray._util import win32
+        from pystray._win32 import Icon
+    except ImportError:
+        return pystray.Icon
+    if pystray.Icon is not Icon:
+        return pystray.Icon
+
+    class FileIcon(Icon):
+        def _assert_icon_handle(self):
+            if not self._icon_handle:
+                self._icon_handle = win32.LoadImage(
+                    None,
+                    str(icon_path),
+                    win32.IMAGE_ICON,
+                    0,
+                    0,
+                    win32.LR_DEFAULTSIZE | win32.LR_LOADFROMFILE,
+                )
+            if not self._icon_handle:
+                super()._assert_icon_handle()
+
+    return FileIcon
+
+
 class TrayController:
     def __init__(self, app: Any, icon_path: Path | None) -> None:
         self.app = app
@@ -102,7 +131,7 @@ class TrayController:
                 pystray.Menu.SEPARATOR,
                 pystray.MenuItem("退出电量哨兵", self._quit),
             )
-            self.icon = pystray.Icon(
+            self.icon = _icon_type(self.icon_path)(
                 "NotebookPowerMonitor",
                 image,
                 "电量哨兵",
@@ -110,20 +139,32 @@ class TrayController:
             )
             self._thread = threading.Thread(target=self._run, name="Tray", daemon=True)
             self._thread.start()
-            self.available = True
-            LOG.info("Tray icon started")
             return True
         except Exception:
             LOG.exception("Failed to create tray icon")
             self.available = False
             return False
 
+    def _setup(self, icon: Any) -> None:
+        if self._stop.is_set():
+            icon.stop()
+            return
+        try:
+            icon.visible = True
+        except Exception:
+            LOG.exception("Could not show tray icon")
+            icon.stop()
+            return
+        self.available = True
+        LOG.info("Tray icon started")
+
     def _run(self) -> None:
         try:
             if self.icon is not None:
-                self.icon.run()
+                self.icon.run(setup=self._setup)
         except Exception:
             LOG.exception("Tray icon loop failed")
+        finally:
             self.available = False
 
     def _show_main(self, _icon=None, _item=None) -> None:

@@ -27,6 +27,7 @@ and this project follows [Semantic Versioning](https://semver.org/).
 - Restore saved windows inside the active monitor work area, including left-hand displays.
 - Clear expired readings in every view and separate power sources in chart statistics.
 - Suspend runtime estimates when discharge power is missing.
+- Start the dashboard and load its tray icon even when Windows has no writable temporary directory.
 
 ## [1.1.0] - 2026-10-26
 
